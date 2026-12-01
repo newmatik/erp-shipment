@@ -1968,3 +1968,51 @@ class TestCancelledAttemptTracking(unittest.TestCase):
 			_update_tracking('LetMeShip','123','SHIP-1')
 		update.assert_not_called()
 		self.assertEqual(db.set_value.call_args.args[2]['status'],'Booking Failed')
+
+
+class TestAddressQuery(unittest.TestCase):
+	"""#245: ERPNext 16.55 puts Address.is_your_company_address at permlevel 1, and Frappe refuses a
+	filter on a field the user cannot read. ERPNext's address_query applies the flag itself."""
+
+	ARGS = ("Address", "Berl", "name", 0, 10)
+
+	def _erpnext_module(self, **attrs):
+		import types
+
+		module = types.ModuleType("erpnext.accounts.custom.address")
+		module.__dict__.update(attrs)
+		return patch.dict("sys.modules", {"erpnext.accounts.custom.address": module})
+
+	def test_uses_erpnexts_query_that_applies_the_protected_flag_itself(self):
+		from shipment.shipment.doctype.shipment.shipment import address_query
+
+		erpnext_query = Mock(return_value=[("ADDR-1",)])
+		with (
+			self._erpnext_module(address_query=erpnext_query),
+			patch("frappe.contacts.doctype.address.address.address_query") as frappe_query,
+		):
+			result = address_query(*self.ARGS, '{"link_doctype": "Company", "is_your_company_address": 1}')
+
+		self.assertEqual(result, [("ADDR-1",)])
+		erpnext_query.assert_called_once_with(
+			*self.ARGS, {"link_doctype": "Company", "is_your_company_address": 1}
+		)
+		frappe_query.assert_not_called()
+
+	def test_falls_back_to_frappes_query_before_erpnext_16_55(self):
+		from shipment.shipment.doctype.shipment.shipment import address_query
+
+		with (
+			self._erpnext_module(),
+			patch("frappe.contacts.doctype.address.address.address_query", return_value=[]) as frappe_query,
+		):
+			address_query(*self.ARGS, '{"address_title": "Our Company", "is_your_company_address": 1}')
+
+		frappe_query.assert_called_once_with(
+			*self.ARGS, {"address_title": "Our Company", "is_your_company_address": 1}
+		)
+
+	def test_is_whitelisted_for_link_search(self):
+		from shipment.shipment.doctype.shipment import shipment
+
+		self.assertIn(shipment.address_query, frappe.whitelisted)
