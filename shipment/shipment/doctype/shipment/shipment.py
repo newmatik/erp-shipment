@@ -698,11 +698,10 @@ def address_query(
     ERPNext's address_query (16.55+) applies the flag itself. Before 16.55 the flag is at
     permlevel 0 and Frappe's query still works.
     """
-    try:
-        from erpnext.accounts.custom.address import address_query as query
-    except ImportError:
-        from frappe.contacts.doctype.address.address import address_query as query
+    from erpnext.accounts.custom import address as erpnext_address
+    from frappe.contacts.doctype.address.address import address_query as frappe_address_query
 
+    query = getattr(erpnext_address, "address_query", None) or frappe_address_query
     filters = frappe.parse_json(filters) or {}
     return query(doctype, txt, searchfield, start, page_len, filters)
 

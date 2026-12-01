@@ -1976,19 +1976,18 @@ class TestAddressQuery(unittest.TestCase):
 
 	ARGS = ("Address", "Berl", "name", 0, 10)
 
-	def _erpnext_module(self, **attrs):
-		import types
+	def _erpnext_query(self, query):
+		"""ERPNext's address_query exists from 16.55; None stands for an older ERPNext."""
+		from erpnext.accounts.custom import address
 
-		module = types.ModuleType("erpnext.accounts.custom.address")
-		module.__dict__.update(attrs)
-		return patch.dict("sys.modules", {"erpnext.accounts.custom.address": module})
+		return patch.object(address, "address_query", query, create=True)
 
 	def test_uses_erpnexts_query_that_applies_the_protected_flag_itself(self):
 		from shipment.shipment.doctype.shipment.shipment import address_query
 
 		erpnext_query = Mock(return_value=[("ADDR-1",)])
 		with (
-			self._erpnext_module(address_query=erpnext_query),
+			self._erpnext_query(erpnext_query),
 			patch("frappe.contacts.doctype.address.address.address_query") as frappe_query,
 		):
 			result = address_query(*self.ARGS, '{"link_doctype": "Company", "is_your_company_address": 1}')
@@ -2003,7 +2002,7 @@ class TestAddressQuery(unittest.TestCase):
 		from shipment.shipment.doctype.shipment.shipment import address_query
 
 		with (
-			self._erpnext_module(),
+			self._erpnext_query(None),
 			patch("frappe.contacts.doctype.address.address.address_query", return_value=[]) as frappe_query,
 		):
 			address_query(*self.ARGS, '{"address_title": "Our Company", "is_your_company_address": 1}')
