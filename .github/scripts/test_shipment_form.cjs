@@ -458,3 +458,50 @@ test("booking a Packlink rate asks first; other providers book at once", () => {
 	assert.ok(!confirmed.message.includes("webshop-logins"));
 	delete context.frappe.model;
 });
+
+const ADDRESS_QUERY = "shipment.shipment.doctype.shipment.shipment.address_query";
+
+test("search company and party addresses through Shipment's address_query (#245)", () => {
+	const queries = {};
+	const doc = {
+		pickup_from_type: "Company", pickup_company: "Our Company",
+		delivery_to_type: "Customer", delivery_customer: "CUST-1",
+	};
+	handlers.onload({ doc, events: handlers, is_new: () => false, set_query: (field, fn) => { queries[field] = fn; } });
+
+	const pickup = queries.pickup_address_name();
+	assert.equal(pickup.query, ADDRESS_QUERY);
+	assert.equal(JSON.stringify(pickup.filters),
+		JSON.stringify({ link_doctype: "Company", link_name: "Our Company", is_your_company_address: 1 }));
+
+	const delivery = queries.delivery_address_name();
+	assert.equal(delivery.query, ADDRESS_QUERY);
+	assert.equal(JSON.stringify(delivery.filters),
+		JSON.stringify({ link_doctype: "Customer", link_name: "CUST-1", is_your_company_address: 0 }));
+});
+
+test("fill the company address without filtering on the protected flag through frappe.db (#245)", () => {
+	for (const [handler, side, field] of [
+		["set_pickup_company_address", "pickup_company", "pickup_address_name"],
+		["set_delivery_company_address", "delivery_company", "delivery_address_name"],
+	]) {
+		const calls = [];
+		const values = {};
+		context.frappe.call = (options) => calls.push(options);
+		context.frappe.db = { get_value: () => assert.fail("must not filter Address through frappe.db.get_value") };
+		const frm = { doc: { [side]: "Our Company" }, set_value: (f, v) => { values[f] = v; } };
+
+		handlers[handler](frm);
+		assert.equal(calls.length, 1, handler);
+		assert.equal(calls[0].method, ADDRESS_QUERY);
+		assert.equal(JSON.stringify(calls[0].args), JSON.stringify({
+			doctype: "Address", txt: "", searchfield: "name", start: 0, page_len: 1,
+			filters: { address_title: "Our Company", is_your_company_address: 1 },
+		}));
+		calls[0].callback({ message: [["Our Company-Billing", "Our Company"]] });
+		assert.equal(values[field], "Our Company-Billing");
+		calls[0].callback({ message: [] });
+		assert.equal(values[field], "");
+		delete context.frappe.db;
+	}
+});

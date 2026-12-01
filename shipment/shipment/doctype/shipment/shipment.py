@@ -688,6 +688,25 @@ def update_tracking_info(booking_pending_only=False):
 
 
 @frappe.whitelist()
+def address_query(
+    doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict | str | None = None
+):
+    """Search pickup and delivery addresses, filtered by party and company-address flag.
+
+    ERPNext 16.55 puts Address.is_your_company_address at permlevel 1, and Frappe refuses a
+    filter on a field the user cannot read, so Frappe's address_query fails for shipping staff.
+    ERPNext's address_query (16.55+) applies the flag itself. Before 16.55 the flag is at
+    permlevel 0 and Frappe's query still works.
+    """
+    from erpnext.accounts.custom import address as erpnext_address
+    from frappe.contacts.doctype.address.address import address_query as frappe_address_query
+
+    query = getattr(erpnext_address, "address_query", None) or frappe_address_query
+    filters = frappe.parse_json(filters) or {}
+    return query(doctype, txt, searchfield, start, page_len, filters)
+
+
+@frappe.whitelist()
 def get_address_name(ref_doctype, docname):
     """ Return address name """
 
