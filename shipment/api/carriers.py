@@ -231,7 +231,7 @@ class LetMeShip(Carrier):
 
 	def tracking_values(self, shipment_doc, tracking_data):
 		values = {}
-		if tracking_data.get("status"):
+		if tracking_data.get("status") and not self._keeps_booking_proven_by_carrier(shipment_doc, tracking_data):
 			values["status"] = tracking_data["status"]
 		if tracking_data.get("carrier_booking_data"):
 			try:
@@ -246,6 +246,19 @@ class LetMeShip(Carrier):
 					fresh["letmeship"][key] = previous[key]
 			values["carrier_booking_data"] = json.dumps(fresh)
 		return values
+
+	@staticmethod
+	def _keeps_booking_proven_by_carrier(shipment_doc, tracking_data):
+		"""LetMeShip never moves a finished booking back to BOOKING_IN_PROGRESS, so a Booked
+		Shipment that reads it was booked on the carrier's scans (#247). A later poll that cannot
+		prove it again (timeout, label-only answer) must not set it back to Booking Pending."""
+		if shipment_doc.get("status") != "Booked" or tracking_data.get("status") != "Booking Pending":
+			return False
+		try:
+			fresh = json.loads(tracking_data.get("carrier_booking_data") or "{}").get("letmeship", {})
+		except (ValueError, TypeError, AttributeError):
+			return False
+		return isinstance(fresh, dict) and fresh.get("shipmentState") == "BOOKING_IN_PROGRESS"
 
 	def before_cancel(self, shipment_doc):
 		# LetMeShip's booking state is the proof: once it reports CANCELLED, whoever may
