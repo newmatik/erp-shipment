@@ -850,6 +850,17 @@ def _log_tracking_timeout(shipment_id, message):
     frappe.log_error(message)
 
 
+def _letmeship_stuck_with_label(state):
+    """LetMeShip can leave a booking in BOOKING_IN_PROGRESS for good although its label is
+    ready and the carrier delivered the parcel (#247). Only carrier tracking can settle it."""
+    return state.get('shipmentState') == 'BOOKING_IN_PROGRESS' and state.get('labelState') == 'READY'
+
+
+def _letmeship_carrier_has_parcel(tracking_data):
+    """An AWB with a carrier event past label creation: INFO is only the label."""
+    return bool(tracking_data.get('awbNumber')) and tracking_data.get('lmsTrackingStatus') not in (None, '', 'INFO')
+
+
 def get_letmeship_tracking_data(shipment_id, shipment_doc_name=None):
     """ return letmeship tracking data """
 
@@ -860,7 +871,7 @@ def get_letmeship_tracking_data(shipment_id, shipment_doc_name=None):
                'Access-Control-Allow-Origin': 'string'}
     state = get_letmeship_booking_state(shipment_id)
     booking_values = letmeship_booking_values(state)
-    if booking_values['status'] != 'Booked':
+    if booking_values['status'] != 'Booked' and not _letmeship_stuck_with_label(state):
         if state['shipmentState'] == 'CANCELLED':
             return {**booking_values, 'awb_number': '', 'tracking_url': '', 'tracking_status': ''}
         # A pending/locked/unknown booking is not proof that an existing AWB is invalid.
@@ -872,6 +883,11 @@ def get_letmeship_tracking_data(shipment_id, shipment_doc_name=None):
                                service_provider.api_password), headers=headers, timeout=20)
         tracking_data_response.raise_for_status()
         tracking_data = json.loads(tracking_data_response.text)
+        if booking_values['status'] != 'Booked':
+            if not _letmeship_carrier_has_parcel(tracking_data):
+                # The booking may still fail: keep it pending and show no AWB yet.
+                return booking_values
+            booking_values = {**booking_values, 'status': 'Booked'}
         if tracking_data.get('awbNumber'):
             tracking_status = 'In Progress'
             if tracking_data.get('lmsTrackingStatus') and tracking_data['lmsTrackingStatus'].startswith('DELIVERED'):

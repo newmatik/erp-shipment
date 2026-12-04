@@ -126,6 +126,35 @@ class TestLetMeShip(unittest.TestCase):
         result = lms.get_letmeship_tracking_data(123)
         self.assertEqual((result['status'], result['awb_number'], result['tracking_status']), ('Booked', 'AWB-123', 'Delivered'))
 
+    @patch.object(lms, 'get_tracking_url', return_value='https://example.invalid/track')
+    @patch.object(lms.requests, 'get')
+    def test_booking_stuck_in_progress_is_booked_once_the_carrier_scans_it(self, get, url):
+        # LetMeShip left a booking in BOOKING_IN_PROGRESS for weeks after UPS delivered it (#247).
+        get.side_effect = [response({**state('BOOKING_IN_PROGRESS'), 'labelState': 'READY'}),
+                           response({'awbNumber': 'AWB-123', 'carrier': 'UPS', 'lmsTrackingStatus': 'DELIVERED_OK'})]
+        result = lms.get_letmeship_tracking_data(123)
+        self.assertEqual((result['status'], result['awb_number'], result['tracking_status']),
+                         ('Booked', 'AWB-123', 'Delivered'))
+        self.assertTrue(get.call_args.args[0].endswith('/tracking?shipmentid=123'))
+
+    @patch.object(lms, 'get_tracking_url')
+    @patch.object(lms.requests, 'get')
+    def test_booking_in_progress_with_only_a_label_stays_pending(self, get, url):
+        # INFO is a label the carrier has not scanned yet: the booking may still fail.
+        for tracking in [{'awbNumber': 'AWB-123', 'carrier': 'UPS', 'lmsTrackingStatus': 'INFO'},
+                         {'awbNumber': 'AWB-123', 'carrier': 'UPS'},
+                         {'awbNumber': None},
+                         {'message': 'Shipment not found'}]:
+            with self.subTest(tracking):
+                get.side_effect = [response({**state('BOOKING_IN_PROGRESS'), 'labelState': 'READY'}),
+                                   response(tracking)]
+                result = lms.get_letmeship_tracking_data(123)
+                self.assertEqual(result['status'], 'Booking Pending')
+                self.assertNotIn('awb_number', result)
+                self.assertNotIn('tracking_status', result)
+        url.assert_not_called()
+        lms.frappe.log_error.assert_not_called()
+
     @patch.object(lms.requests, 'get')
     def test_unconfirmed_state_does_not_clear_existing_tracking(self, get):
         for code in ['BOOKING_IN_PROGRESS', 'LOCKED', 'CANCEL_REQUESTED', 'NOT_FOUND']:
