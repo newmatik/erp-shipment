@@ -857,8 +857,10 @@ def _letmeship_stuck_with_label(state):
 
 
 def _letmeship_carrier_has_parcel(tracking_data):
-    """An AWB with a carrier event past label creation: INFO is only the label."""
-    return bool(tracking_data.get('awbNumber')) and tracking_data.get('lmsTrackingStatus') not in (None, '', 'INFO')
+    """An AWB with a carrier event past label creation. LetMeShip's INFO is a booked label the
+    carrier has not collected yet; anything about a cancellation proves nothing either."""
+    status = tracking_data.get('lmsTrackingStatus') or ''
+    return bool(tracking_data.get('awbNumber')) and status not in ('', 'INFO') and 'CANCEL' not in status.upper()
 
 
 def get_letmeship_tracking_data(shipment_id, shipment_doc_name=None):
@@ -914,7 +916,8 @@ def get_letmeship_tracking_data(shipment_id, shipment_doc_name=None):
     except Exception as exc:
         shipment_info = f"{shipment_doc_name}: " if shipment_doc_name else ""
         message = f"Error occurred while updating Shipment {shipment_info}{str(exc)}"
-        if isinstance(exc, requests.Timeout):
+        if isinstance(exc, requests.Timeout) or booking_values['status'] != 'Booked':
+            # A stuck booking is polled every five minutes: log its failures once a week too.
             _log_tracking_timeout(shipment_id, message)
         else:
             frappe.log_error(message)

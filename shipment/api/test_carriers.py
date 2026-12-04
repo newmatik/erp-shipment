@@ -189,6 +189,24 @@ class TestCarrierRules(unittest.TestCase):
 		for name in ("Packlink", "SendCloud", "DHL"):
 			self.assertEqual(get_carrier(name).tracking_values(doc, {"status": "Booked"}), {})
 
+	def test_letmeship_booking_proven_by_carrier_scans_stays_booked(self):
+		# #247: LetMeShip still says BOOKING_IN_PROGRESS for a booking the carrier delivered. A later
+		# poll that cannot prove it again (timeout, INFO) must not set it back to Booking Pending.
+		import json
+
+		letmeship = get_carrier("LetMeShip")
+
+		def poll(code):
+			return {"status": "Booking Pending",
+				"carrier_booking_data": json.dumps({"letmeship": {"shipmentState": code}})}
+
+		booked = _dict(status="Booked", carrier_booking_data="{}")
+		self.assertNotIn("status", letmeship.tracking_values(booked, poll("BOOKING_IN_PROGRESS")))
+		# Any other unconfirmed state still moves a Booked Shipment back, as before.
+		self.assertEqual(letmeship.tracking_values(booked, poll("CANCEL_REQUESTED"))["status"], "Booking Pending")
+		pending = _dict(status="Booking Pending", carrier_booking_data="{}")
+		self.assertEqual(letmeship.tracking_values(pending, poll("BOOKING_IN_PROGRESS"))["status"], "Booking Pending")
+
 
 class TestLetMeShipCancellation(unittest.TestCase):
 	"""A LetMeShip Shipment is cancelled in the ERP once LetMeShip reports the booking CANCELLED (#242)."""
