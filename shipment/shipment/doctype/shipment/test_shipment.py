@@ -199,39 +199,119 @@ class TestShipment(unittest.TestCase):
 		self.assertIn("&lt;script&gt;", anchor)
 		self.assertEqual(format_tracking_url("javascript:alert(1)"), "")
 
-	@patch(
-		"shipment.shipment.doctype.shipment.shipment._get_delivery_note_grand_total",
-		return_value=3285.97,
-	)
-	@patch("erpnext.stock.doctype.delivery_note.delivery_note.make_shipment")
-	def test_maps_delivery_note_to_legacy_child_table(self, core_mapper, get_value):
-		"""Populate the custom Delivery Note table after the ERPNext mapper runs."""
-		shipment = FakeShipment(shipment_delivery_notes=[])
-		core_mapper.return_value = shipment
+	def _map_delivery_note(self, source, target, get_value):
+		"""Run make_shipment_from_delivery_note with the mapper calling its postprocess.
 
-		result = make_shipment_from_delivery_note("DN-DE-26-00806")
+		ERPNext's own make_shipment is made to fail the way production's does
+		(ERPNEXT-58), so a call to it fails the test.
+		"""
+		module = "shipment.shipment.doctype.shipment.shipment"
 
-		self.assertIs(result, shipment)
-		self.assertEqual(len(result.shipment_delivery_notes), 1)
-		self.assertEqual(result.shipment_delivery_notes[0].delivery_note, "DN-DE-26-00806")
-		self.assertEqual(result.shipment_delivery_notes[0].grand_total, 3285.97)
-		core_mapper.assert_called_once_with("DN-DE-26-00806", None)
-		get_value.assert_called_once_with("DN-DE-26-00806")
+		def fake_mapper(from_doctype, from_docname, table_maps, target_doc, postprocess):
+			self.assertEqual(from_doctype, "Delivery Note")
+			self.assertEqual(
+				table_maps,
+				{
+					"Delivery Note": {
+						"doctype": "Shipment",
+						"field_map": {
+							"grand_total": "value_of_goods",
+							"company": "pickup_company",
+							"company_address": "pickup_address_name",
+							"company_address_display": "pickup_address",
+							"customer": "delivery_customer",
+							"contact_person": "delivery_contact_name",
+							"contact_email": "delivery_contact_email",
+						},
+						"validation": {"docstatus": ["=", 1], "is_return": ["=", 0]},
+					},
+				},
+			)
+			postprocess(source, target)
+			return target
 
-	@patch("shipment.shipment.doctype.shipment.shipment._get_delivery_note_grand_total")
-	@patch("erpnext.stock.doctype.delivery_note.delivery_note.make_shipment")
-	def test_does_not_duplicate_existing_delivery_note(self, core_mapper, get_value):
-		"""Keep an existing custom Delivery Note row unchanged."""
-		shipment = FakeShipment(
+		with (
+			patch(
+				"erpnext.stock.doctype.delivery_note.delivery_note.make_shipment",
+				side_effect=AttributeError("shipment_delivery_note"),
+			),
+			# create=True so the pre-fix code, which had no get_mapped_doc, fails on the
+			# production error rather than on the patch.
+			patch(f"{module}.get_mapped_doc", side_effect=fake_mapper, create=True) as mapper,
+			patch(f"{module}.frappe.db", Mock(get_value=get_value)),
+			patch(f"{module}.frappe.session", _dict(user="packer@example.com")),
+			patch(f"{module}.get_default_contact", return_value=None),
+		):
+			result = make_shipment_from_delivery_note(source.name)
+		mapper.assert_called_once()
+		return result
+
+	def test_maps_delivery_note_to_own_child_table(self):
+		"""Map without ERPNext's postprocess, which appends to the core shipment_delivery_note (ERPNEXT-58)."""
+		source = _dict(
+			name="DN-FOC-DE-26-00124", grand_total=3285.97, contact_person="Ada Lovelace-Cust",
+			contact_display=None, customer="Cust", shipping_address_name="Cust-Shipping",
+			shipping_address="Street 1<br>Town", customer_address=None, address_display=None,
+		)
+		get_value = Mock(side_effect=[
+			_dict(email="packer@example.com", full_name="Packer", phone=None, mobile_no="+49 2"),
+			_dict(email_id="ada@example.com", phone="+49 1", mobile_no=None),
+		])
+
+		result = self._map_delivery_note(source, FakeShipment(), get_value)
+
+		self.assertEqual(
+			result.shipment_delivery_notes,
+			[_dict(delivery_note="DN-FOC-DE-26-00124", grand_total=3285.97)],
+		)
+		self.assertNotIn("shipment_delivery_note", result)
+		self.assertEqual(result.pickup_contact_email, "packer@example.com")
+		self.assertEqual(result.pickup_contact, "Packer<br>packer@example.com<br>+49 2")
+		self.assertEqual(result.delivery_contact_name, "Ada Lovelace-Cust")
+		self.assertEqual(result.delivery_contact_email, "ada@example.com")
+		self.assertEqual(result.delivery_contact, "Ada Lovelace-Cust<br>ada@example.com<br>+49 1")
+		self.assertEqual(
+			(result.delivery_address_name, result.delivery_address),
+			("Cust-Shipping", "Street 1<br>Town"),
+		)
+
+	def test_delivery_contact_keeps_email_and_phone_with_contact_display(self):
+		"""Show the Delivery Note's contact_display with the Contact's email and phone, escaped."""
+		source = _dict(
+			name="DN-DE-26-00900", grand_total=10, contact_person="C-1", contact_display="Ada <Lovelace>",
+			customer="Cust", shipping_address_name=None, customer_address=None, address_display=None,
+		)
+		get_value = Mock(side_effect=[
+			None,
+			_dict(email_id="ada@example.com", phone=None, mobile_no="+49 3"),
+		])
+
+		result = self._map_delivery_note(source, FakeShipment(), get_value)
+
+		self.assertEqual(result.delivery_contact, "Ada &lt;Lovelace&gt;<br>ada@example.com<br>+49 3")
+		self.assertIsNone(result.get("pickup_contact"))
+
+	def test_does_not_duplicate_existing_delivery_note(self):
+		"""Keep an existing Delivery Note row on the target unchanged."""
+		source = _dict(
+			name="DN-DE-26-00806", grand_total=99, contact_person=None, contact_display=None,
+			customer="Cust", shipping_address_name=None, customer_address="Cust-Billing",
+			address_display="Billing 1",
+		)
+		target = FakeShipment(
 			shipment_delivery_notes=[_dict(delivery_note="DN-DE-26-00806", grand_total=3285.97)]
 		)
-		core_mapper.return_value = shipment
+		get_value = Mock(return_value=_dict(email="p@example.com", full_name="P", phone="1", mobile_no=None))
 
-		result = make_shipment_from_delivery_note("DN-DE-26-00806", "target")
+		result = self._map_delivery_note(source, target, get_value)
 
-		self.assertEqual(len(result.shipment_delivery_notes), 1)
-		core_mapper.assert_called_once_with("DN-DE-26-00806", "target")
-		get_value.assert_not_called()
+		self.assertEqual(
+			result.shipment_delivery_notes,
+			[_dict(delivery_note="DN-DE-26-00806", grand_total=3285.97)],
+		)
+		self.assertEqual((result.delivery_address_name, result.delivery_address), ("Cust-Billing", "Billing 1"))
+		# field_map runs in the real mapper, not in this fake: the postprocess sets no contact.
+		self.assertIsNone(result.get("delivery_contact"))
 
 	def test_normalizes_goods_value_for_letmeship(self):
 		"""Round the outbound goods value up to LetMeShip's required integer."""

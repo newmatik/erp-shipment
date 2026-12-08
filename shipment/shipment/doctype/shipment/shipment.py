@@ -13,6 +13,7 @@ import math
 from datetime import datetime, timedelta
 from frappe import _
 from frappe.model.document import Document
+from frappe.model.mapper import get_mapped_doc
 from erpnext.accounts.party import get_party_shipping_address
 from frappe.contacts.doctype.contact.contact import get_default_contact
 from frappe.contacts.doctype.address.address import get_address_display
@@ -737,27 +738,81 @@ def get_session_user_contact():
 	) or {}
 
 
-def _get_delivery_note_grand_total(delivery_note):
-	"""Return the Delivery Note grand total."""
-	return frappe.db.get_value("Delivery Note", delivery_note, "grand_total")
-
-
 @frappe.whitelist()
 def make_shipment_from_delivery_note(source_name, target_doc=None):
-	"""Return a custom Shipment mapped from a submitted Delivery Note."""
-	from erpnext.stock.doctype.delivery_note.delivery_note import make_shipment as make_erpnext_shipment
+	"""Return a Shipment mapped from a submitted Delivery Note.
 
-	shipment = make_erpnext_shipment(source_name, target_doc)
-	delivery_notes = shipment.get("shipment_delivery_notes") or []
-	if not any(row.get("delivery_note") == source_name for row in delivery_notes):
-		shipment.append(
-			"shipment_delivery_notes",
-			{
-				"delivery_note": source_name,
-				"grand_total": _get_delivery_note_grand_total(source_name),
+	Maps here instead of calling ERPNext's make_shipment: its postprocess appends
+	to the core child table shipment_delivery_note, which this app's Shipment
+	replaces with shipment_delivery_notes, so the core mapper raises
+	AttributeError before anything is returned (ERPNEXT-58).
+	"""
+	return get_mapped_doc(
+		"Delivery Note",
+		source_name,
+		{
+			"Delivery Note": {
+				"doctype": "Shipment",
+				"field_map": {
+					"grand_total": "value_of_goods",
+					"company": "pickup_company",
+					"company_address": "pickup_address_name",
+					"company_address_display": "pickup_address",
+					"customer": "delivery_customer",
+					"contact_person": "delivery_contact_name",
+					"contact_email": "delivery_contact_email",
+				},
+				"validation": {"docstatus": ["=", 1], "is_return": ["=", 0]},
 			},
+		},
+		target_doc,
+		_map_delivery_note_to_shipment,
+	)
+
+
+def _map_delivery_note_to_shipment(source, target):
+	"""Fill the Shipment's Delivery Note row, contacts and delivery address.
+
+	Follows ERPNext's make_shipment postprocess, writing the Delivery Note row
+	to this app's shipment_delivery_notes table.
+	"""
+	delivery_notes = target.get("shipment_delivery_notes") or []
+	if not any(row.get("delivery_note") == source.name for row in delivery_notes):
+		target.append(
+			"shipment_delivery_notes",
+			{"delivery_note": source.name, "grand_total": source.grand_total},
 		)
-	return shipment
+
+	user = frappe.db.get_value(
+		"User", frappe.session.user, ["email", "full_name", "phone", "mobile_no"], as_dict=1
+	)
+	if user:
+		target.pickup_contact_email = user.email
+		target.pickup_contact = _format_contact_display(
+			user.full_name, user.email, user.phone or user.mobile_no
+		)
+
+	contact_person = source.contact_person or get_default_contact("Customer", source.customer)
+	if contact_person:
+		contact = frappe.db.get_value(
+			"Contact", contact_person, ["email_id", "phone", "mobile_no"], as_dict=1
+		)
+		target.delivery_contact_name = contact_person
+		if contact and contact.email_id and not target.delivery_contact_email:
+			target.delivery_contact_email = contact.email_id
+		# Unlike core, keep the email and phone when the Delivery Note has a contact_display.
+		target.delivery_contact = _format_contact_display(
+			source.contact_display or contact_person,
+			contact and contact.email_id,
+			contact and (contact.phone or contact.mobile_no),
+		)
+
+	if source.shipping_address_name:
+		target.delivery_address_name = source.shipping_address_name
+		target.delivery_address = source.shipping_address
+	elif source.customer_address:
+		target.delivery_address_name = source.customer_address
+		target.delivery_address = source.address_display
 
 
 def _format_contact_display(*values):
