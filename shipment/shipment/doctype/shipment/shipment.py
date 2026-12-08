@@ -797,16 +797,15 @@ def _map_delivery_note_to_shipment(source, target):
 		contact = frappe.db.get_value(
 			"Contact", contact_person, ["email_id", "phone", "mobile_no"], as_dict=1
 		)
-		if contact and not source.contact_display:
-			delivery_contact = _format_contact_display(
-				contact_person, contact.email_id, contact.phone or contact.mobile_no
-			)
-		else:
-			delivery_contact = _format_contact_display(source.contact_display or contact_person)
 		target.delivery_contact_name = contact_person
 		if contact and contact.email_id and not target.delivery_contact_email:
 			target.delivery_contact_email = contact.email_id
-		target.delivery_contact = delivery_contact
+		# Unlike core, keep the email and phone when the Delivery Note has a contact_display.
+		target.delivery_contact = _format_contact_display(
+			source.contact_display or contact_person,
+			contact and contact.email_id,
+			contact and (contact.phone or contact.mobile_no),
+		)
 
 	if source.shipping_address_name:
 		target.delivery_address_name = source.shipping_address_name

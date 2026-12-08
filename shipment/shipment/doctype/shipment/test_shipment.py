@@ -208,8 +208,25 @@ class TestShipment(unittest.TestCase):
 		module = "shipment.shipment.doctype.shipment.shipment"
 
 		def fake_mapper(from_doctype, from_docname, table_maps, target_doc, postprocess):
-			self.assertEqual((from_doctype, table_maps["Delivery Note"]["doctype"]), ("Delivery Note", "Shipment"))
-			self.assertNotIn("Delivery Note Item", table_maps)
+			self.assertEqual(from_doctype, "Delivery Note")
+			self.assertEqual(
+				table_maps,
+				{
+					"Delivery Note": {
+						"doctype": "Shipment",
+						"field_map": {
+							"grand_total": "value_of_goods",
+							"company": "pickup_company",
+							"company_address": "pickup_address_name",
+							"company_address_display": "pickup_address",
+							"customer": "delivery_customer",
+							"contact_person": "delivery_contact_name",
+							"contact_email": "delivery_contact_email",
+						},
+						"validation": {"docstatus": ["=", 1], "is_return": ["=", 0]},
+					},
+				},
+			)
 			postprocess(source, target)
 			return target
 
@@ -258,6 +275,22 @@ class TestShipment(unittest.TestCase):
 			("Cust-Shipping", "Street 1<br>Town"),
 		)
 
+	def test_delivery_contact_keeps_email_and_phone_with_contact_display(self):
+		"""Show the Delivery Note's contact_display with the Contact's email and phone, escaped."""
+		source = _dict(
+			name="DN-DE-26-00900", grand_total=10, contact_person="C-1", contact_display="Ada <Lovelace>",
+			customer="Cust", shipping_address_name=None, customer_address=None, address_display=None,
+		)
+		get_value = Mock(side_effect=[
+			None,
+			_dict(email_id="ada@example.com", phone=None, mobile_no="+49 3"),
+		])
+
+		result = self._map_delivery_note(source, FakeShipment(), get_value)
+
+		self.assertEqual(result.delivery_contact, "Ada &lt;Lovelace&gt;<br>ada@example.com<br>+49 3")
+		self.assertIsNone(result.get("pickup_contact"))
+
 	def test_does_not_duplicate_existing_delivery_note(self):
 		"""Keep an existing Delivery Note row on the target unchanged."""
 		source = _dict(
@@ -277,7 +310,8 @@ class TestShipment(unittest.TestCase):
 			[_dict(delivery_note="DN-DE-26-00806", grand_total=3285.97)],
 		)
 		self.assertEqual((result.delivery_address_name, result.delivery_address), ("Cust-Billing", "Billing 1"))
-		self.assertIsNone(result.get("delivery_contact_name"))
+		# field_map runs in the real mapper, not in this fake: the postprocess sets no contact.
+		self.assertIsNone(result.get("delivery_contact"))
 
 	def test_normalizes_goods_value_for_letmeship(self):
 		"""Round the outbound goods value up to LetMeShip's required integer."""
