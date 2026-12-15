@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # Copyright (c) 2026, Newmatik and contributors
 # For license information, please see license.txt
 """DHL Parcel DE Shipping API v2 (Post & Parcel Germany) client.

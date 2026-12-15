@@ -1,11 +1,7 @@
-# -*- coding: utf-8 -*-
-from __future__ import unicode_literals
-
 app_name = "shipment"
 app_title = "Shipment"
 app_publisher = "Newmatik"
 app_description = "Shipment"
-app_icon = "octicon octicon-package"
 app_color = "green"
 app_email = "service@newmatik.com"
 app_license = "MIT"
