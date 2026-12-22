@@ -19,7 +19,9 @@ def state(code='BOOKING_IN_PROGRESS'):
             'text': 'The postal code is incorrect.'}
 
 
-class TestLetMeShip(unittest.TestCase):
+class LetMeShipCase(unittest.TestCase):
+    """Offline LetMeShip fixture. Holds no tests: a subclass would run them again."""
+
     def setUp(self):
         self.db = Mock(get_value=Mock(return_value=_dict(api_key='key', api_password='secret')))
         self.patches = [patch.object(lms, 'now_datetime', return_value=datetime.now()),
@@ -48,6 +50,8 @@ class TestLetMeShip(unittest.TestCase):
             {'id': 62, 'carrier': 'DHL', 'service_name': 'Economy Select'}, '[]', '[]',
             delivery_contact_name='CONTACT', pickup_type=pickup_type, shipment='SHIPMENT-1')
 
+
+class TestLetMeShip(LetMeShipCase):
     @patch.object(lms.requests, 'get')
     @patch.object(lms.requests, 'post')
     def test_id_is_retained_for_pending_finished_and_failed_bookings(self, post, get):
@@ -221,7 +225,7 @@ class TestLetMeShip(unittest.TestCase):
                 interval = lms._get_pickup_interval('2026-11-04', start, '17:00:00.000000', True, now=datetime(2026, 11, 3, 10))
                 self.assertEqual(interval, {'date': '2026-11-04', 'timeFrom': '09:00:00', 'timeTo': '17:00:00'})
 
-class TestRecipientBilling(TestLetMeShip):
+class TestRecipientBilling(LetMeShipCase):
     def test_customer_account_and_full_contact_are_sent_to_letmeship(self):
         from shipment.api.letmeship_billing import recipient_billing
         note = _dict(docstatus=1, company='Example Co', customer='Customer Co', parcel_service='UPS',
@@ -247,6 +251,52 @@ class TestRecipientBilling(TestLetMeShip):
         notes = [_dict(use_customer_account=value, check_permission=Mock()) for value in (0, 1)]
         with patch.object(frappe, 'get_doc', side_effect=notes), self.assertRaises(frappe.ValidationError):
             recipient_billing(_dict(shipment_delivery_notes=[_dict(delivery_note='a'), _dict(delivery_note='b')]), {})
+
+    def test_unsafe_payer_data_is_refused(self):
+        """Never bill an account the submitted deliveries of this customer do not prove."""
+        from shipment.api.letmeship_billing import recipient_billing
+        doc = _dict(pickup_company='Example Co', delivery_customer='Customer Co',
+                    shipment_delivery_notes=[_dict(delivery_note='DN-1'), _dict(delivery_note='DN-2')])
+        good = {'docstatus': 1, 'company': 'Example Co', 'customer': 'Customer Co', 'parcel_service': 'UPS',
+                'use_customer_account': 1, 'customer_account': 'ABC123', 'customer_address': 'BILLING'}
+        own = [_dict(link_doctype='Customer', link_name='Customer Co')]
+        german = {'country_code': 'DE', 'pincode': '10115'}
+        # (case, change to the second Delivery Note, links of the payer address, payer address, refusal)
+        cases = [
+            ('two accounts', {'customer_account': 'XYZ789'}, own, german, 'six-character'),
+            ('draft delivery', {'docstatus': 0}, own, german, 'submitted UPS deliveries'),
+            ('other company', {'company': 'Other Co'}, own, german, 'submitted UPS deliveries'),
+            ('other customer', {'customer': 'Other Customer'}, own, german, 'submitted UPS deliveries'),
+            ('other carrier', {'parcel_service': 'DHL'}, own, german, 'submitted UPS deliveries'),
+            ('two billing addresses', {'customer_address': 'ELSEWHERE'}, own, german, 'one customer billing address'),
+            ('address of another customer', {}, [_dict(link_doctype='Customer', link_name='Other Customer')],
+             german, 'must belong to the Shipment customer'),
+            ('foreign payer', {}, own, {'country_code': 'FR', 'pincode': '75001'}, 'German UPS billing address'),
+        ]
+        for case, change, links, place, message in cases:
+            docs = [_dict(good, check_permission=Mock()), _dict(good, check_permission=Mock()),
+                    _dict(links=links, check_permission=Mock())]
+            docs[1].update(change)
+            address = _dict(place, city='Berlin', address_line1='Example Street 1', address_line2='')
+            with self.subTest(case), patch.object(frappe, 'get_doc', side_effect=docs), \
+                    patch('shipment.api.letmeship_billing.get_address', return_value=address), \
+                    self.assertRaisesRegex(frappe.ValidationError, message):
+                recipient_billing(doc, {})
+
+    def test_malformed_account_is_refused(self):
+        from shipment.api.letmeship_billing import recipient_billing
+        for account in (None, '', 'ABC12', 'ABC1234', 'ABC-12'):
+            note = _dict(use_customer_account=1, customer_account=account, check_permission=Mock())
+            with self.subTest(account=account), patch.object(frappe, 'get_doc', return_value=note), \
+                    self.assertRaisesRegex(frappe.ValidationError, 'six-character'):
+                recipient_billing(_dict(shipment_delivery_notes=[_dict(delivery_note='DN-1')]), {})
+
+    def test_unreadable_booking_state_blocks_another_booking(self):
+        """An attempt that cannot be read may be a paid booking."""
+        from shipment.api.letmeship_billing import ensure_no_uncertain_booking
+        for saved in ('{broken', '[]'):
+            with self.subTest(saved=saved), self.assertRaisesRegex(frappe.ValidationError, 'unreadable'):
+                ensure_no_uncertain_booking(_dict(carrier_booking_data=saved))
 
     @patch.object(lms.requests, 'post', side_effect=TimeoutError('lost response'))
     def test_lost_response_retains_committed_uncertainty(self, post):
@@ -354,6 +404,39 @@ class TestAgentBooking(unittest.TestCase):
         with self.assertRaises(frappe.ValidationError):
             self.api.preview('SHIPMENT-1')
         self.api.get_letmeship_available_services.assert_not_called()
+
+    def test_unsupported_deliveries_cannot_reach_rate_lookup(self):
+        """Quote only a submitted domestic UPS Standard delivery between the saved parties."""
+        cases = [
+            (self.note, 'docstatus', 0), (self.note, 'company', 'Other Co'), (self.note, 'customer', 'Other Customer'),
+            (self.note, 'parcel_service', 'DHL'), (self.note, 'parcel_service_type', 'Express'),
+            (self.note, 'use_customer_account', 0), (self.addresses['TO'], 'country', 'Austria'),
+            (self.addresses['FROM'], 'links', []),
+            (self.addresses['TO'], 'links', [_dict(link_doctype='Customer', link_name='Other Customer')]),
+            (self.doc, 'shipment_delivery_notes', self.doc.shipment_delivery_notes * 2),
+            (self.doc, 'docstatus', 0),
+        ]
+        for target, key, value in cases:
+            original = target[key]
+            target[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(frappe.ValidationError):
+                self.api.preview('SHIPMENT-1')
+            target[key] = original
+        self.api.get_letmeship_available_services.assert_not_called()
+        self.assertEqual(self.api.preview('SHIPMENT-1')['customer_account'], 'ABC123')
+
+    def test_ambiguous_or_sender_paid_rates_are_refused(self):
+        sender_paid = _dict(self.rate, recipient_billing=None)
+        for rates in ([], [sender_paid], [self.rate, _dict(self.rate, id=2)]):
+            self.api.get_letmeship_available_services.return_value = rates
+            with self.subTest(rates=len(rates)), self.assertRaisesRegex(frappe.ValidationError, 'no unique'):
+                self.api.preview('SHIPMENT-1')
+
+    def test_booking_of_another_provider_is_refused(self):
+        self.doc.update(shipment_id='SC-1', service_provider='SendCloud')
+        for action in (self.api.preview, self.api.refresh, lambda name: self.api.book(name, 'token')):
+            with self.assertRaisesRegex(frappe.ValidationError, 'another provider'):
+                action('SHIPMENT-1')
 
     def test_saved_child_timestamps_are_not_serialized_into_carrier_parcels(self):
         self.doc.shipment_parcel[0].creation = datetime(2026, 11, 3, 10)
