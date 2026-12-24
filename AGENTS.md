@@ -78,11 +78,12 @@ where the carrier classes look them up: `shipment.api.carriers.<function>`.
   CI (`form tests` job) runs it on pull requests (not from forks) and pushes to `version-16`; run it locally when
   you change `shipment.js`. It mocks Frappe and makes no carrier calls.
 - Tests must never reach a live carrier API; mock the provider client.
-- Pull requests from forks run no CI job: this repo is public and the runners are our own. GitHub counts
-  the skipped checks as passed.
-  Never approve a fork's run: with unchanged workflows nothing runs, with changed ones the fork's code runs on our
-  runners. To test such a PR, read its whole diff (`.github/` too), push its commits to a branch here and open a PR
-  from that branch. Merge that PR, not the fork's.
+- Pull requests from forks run no CI job: this repo is public and the runners
+  are our own. Never approve a fork's run: with changed workflows the fork's
+  code runs on our runners, with unchanged ones nothing runs and GitHub counts
+  the skipped checks as passed. To test such a PR, read its whole diff
+  (`.github/` too), push exactly the commit you read to a branch here and open a
+  PR from that branch. Merge that PR and close the fork's.
 - Conventional commits: `fix(shipment): ...`, `feat(search): ...`, `ci: ...`.
 
 ## Related repos
