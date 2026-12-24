@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import frappe
 from frappe import _dict
@@ -92,6 +92,11 @@ class TestBook(unittest.TestCase):
 		with patch(f"{CONTROLLER}.create_shipment", side_effect=confirm) as create:
 			self.assertEqual(moth_shipping.book("SHIP-1", "fresh"), {"shipment_id": "123"})
 		create.assert_called_once()
+		# The row lock keeps two concurrent calls from both seeing an unbooked Shipment.
+		self.assertEqual(moth_shipping.frappe.get_doc.call_args_list[0], call("Shipment", "SHIP-1", for_update=True))
+		self.assertEqual(self.doc.check_permission.call_args_list[0], call("write"))
+		moth_shipping._plan.assert_called_once_with(self.doc)
+		moth_shipping.refresh.assert_called_once_with("SHIP-1")
 		sent = create.call_args.kwargs
 		self.assertEqual(sent["shipment"], "SHIP-1")
 		self.assertEqual(json.loads(sent["service_data"]), {"id": 62, "carrier": "UPS"})
@@ -151,6 +156,24 @@ class TestRefresh(unittest.TestCase):
 		self.assertIn("Never book another parcel", result["next_step"])
 		self.assertNotIn("label_file_url", result)
 
+	def test_a_tracking_failure_alone_still_returns_the_label(self):
+		"""Warn about the status, but do not call the label pending."""
+		with patch(f"{CONTROLLER}.update_tracking", side_effect=TimeoutError):
+			result = moth_shipping.refresh("SHIP-1")
+		self.assertIn("retained", result["warning"])
+		self.assertEqual(result["label_file_url"], "/private/files/label.pdf")
+		self.assertNotIn("label_pending", result)
+
+	def test_a_label_failure_alone_is_pending_without_a_status_warning(self):
+		"""Point to this same Shipment for the label when only the label failed."""
+		moth_shipping._label_file.side_effect = TimeoutError
+		with patch(f"{CONTROLLER}.update_tracking"):
+			result = moth_shipping.refresh("SHIP-1")
+		self.assertEqual(result["shipment_id"], "LMS-1")
+		self.assertTrue(result["label_pending"])
+		self.assertIn("Never book another parcel", result["next_step"])
+		self.assertNotIn("warning", result)
+
 	def test_an_unbooked_shipment_has_nothing_to_refresh(self):
 		"""Refuse without a carrier call when there is no booking ID."""
 		self.doc.shipment_id = None
@@ -164,9 +187,9 @@ class TestLabelFile(unittest.TestCase):
 	"""Verify that only a real PDF label is stored, once and privately."""
 
 	def _label(self, values, existing=None):
-		db = Mock(get_value=Mock(return_value=existing))
+		self.lookup = Mock(return_value=existing)
 		with (
-			patch.object(moth_shipping.frappe, "db", db),
+			patch.object(moth_shipping.frappe, "db", Mock(get_value=self.lookup)),
 			patch.object(moth_shipping, "get_letmeship_label", return_value=json.dumps(values)) as self.fetch,
 			patch("frappe.utils.file_manager.save_file", return_value=_dict(file_url="/private/files/new.pdf")) as self.save,
 		):
@@ -176,17 +199,37 @@ class TestLabelFile(unittest.TestCase):
 		"""Turn LetMeShip's signed byte array back into the original file."""
 		pdf = b"%PDF-1.4\xe2\xff\x00"
 		self.assertEqual(self._label([b - 256 if b > 127 else b for b in pdf]), "/private/files/new.pdf")
+		self.fetch.assert_called_once_with("LMS-1")
 		self.save.assert_called_once_with("LetMeShip-label-LMS-1.pdf", pdf, "Shipment", "SHIP-1", is_private=1)
 
 	def test_reuses_the_stored_label(self):
 		"""Neither fetch nor attach the label again on the next refresh."""
 		self.assertEqual(self._label([], existing="/private/files/old.pdf"), "/private/files/old.pdf")
+		self.lookup.assert_called_once_with(
+			"File",
+			{
+				"attached_to_doctype": "Shipment",
+				"attached_to_name": "SHIP-1",
+				"file_name": "LetMeShip-label-LMS-1.pdf",
+				"is_private": 1,
+			},
+			"file_url",
+		)
 		self.fetch.assert_not_called()
 		self.save.assert_not_called()
 
 	def test_rejects_anything_that_is_not_a_pdf_byte_array(self):
 		"""Store nothing when the carrier's answer is not a label."""
-		for values in ({"message": "not ready"}, [], [37, "80"], [True], [256], [-129], list(b"<html>")):
-			with self.subTest(values=values), self.assertRaises(frappe.ValidationError):
+		not_bytes, not_a_pdf = "invalid label byte array", "invalid or oversized PDF label"
+		for values, reason in (
+			({"message": "not ready"}, not_bytes),
+			([], not_bytes),
+			([37, "80"], not_bytes),
+			([True], not_bytes),
+			([256], not_bytes),
+			([-129], not_bytes),
+			(list(b"<html>"), not_a_pdf),
+		):
+			with self.subTest(values=values), self.assertRaisesRegex(frappe.ValidationError, reason):
 				self._label(values)
 			self.save.assert_not_called()
