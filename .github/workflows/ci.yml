@@ -7,8 +7,8 @@ name: ci
 # Runs on Beast (vars.LINUX_RUNNER) for pushes and same-repo pull requests.
 # This repo is public and a pull request from a fork runs code its author
 # controls, so every job skips fork PRs (its `if:`). A fork can edit this file
-# too: read its diff before approving a run (org policy: every external
-# contributor's run needs approval). No job uses a secret.
+# too, so never approve a fork's run (org policy: every external contributor's
+# run needs approval); AGENTS.md says how to test one. No job uses a secret.
 #
 # Deliberately NOT path-filtered: a skipped workflow never reports its check
 # runs, so a required check would sit pending forever.

@@ -75,12 +75,14 @@ where the carrier classes look them up: `shipment.api.carriers.<function>`.
 - Full suite on a local dev site with `allow_tests` on, never production:
   `bench --site <dev-site> run-tests --app shipment`.
 - Form script: `node --test .github/scripts/test_shipment_form.cjs` (Node 24).
-  CI (`form tests` job) runs it on pull requests and pushes to `version-16`; run it locally when
+  CI (`form tests` job) runs it on pull requests (not from forks) and pushes to `version-16`; run it locally when
   you change `shipment.js`. It mocks Frappe and makes no carrier calls.
 - Tests must never reach a live carrier API; mock the provider client.
-- Pull requests from forks run no CI job: this repo is public and the runners are our own. GitHub shows the skipped
-  checks as passed, and a fork can edit the workflows, so read the whole diff (`.github/` too) before approving a run,
-  then push the commits to a branch here to run CI.
+- Pull requests from forks run no CI job: this repo is public and the runners are our own. GitHub counts
+  the skipped checks as passed.
+  Never approve a fork's run: with unchanged workflows nothing runs, with changed ones the fork's code runs on our
+  runners. To test such a PR, read its whole diff (`.github/` too), push its commits to a branch here and open a PR
+  from that branch. Merge that PR, not the fork's.
 - Conventional commits: `fix(shipment): ...`, `feat(search): ...`, `ci: ...`.
 
 ## Related repos
