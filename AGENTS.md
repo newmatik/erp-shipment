@@ -53,8 +53,7 @@ where the carrier classes look them up: `shipment.api.carriers.<function>`.
 
 ## Lint and tests
 
-- CI (`.github/workflows/ci.yml`, one workflow, on Beast via `vars.LINUX_RUNNER`;
-  pull requests from forks fall back to GitHub-hosted runners because the repo is public) runs `ruff check shipment/` with
+- CI (`.github/workflows/ci.yml`, one workflow, on Beast via `vars.LINUX_RUNNER`) runs `ruff check shipment/` with
   `ruff==0.15.21`; the only rule is `S608` (hardcoded SQL), so parameterize SQL.
 - The same `ruff` job runs `python .github/scripts/test_sendcloud_v3.py`
   (needs `requests`), which stubs Frappe itself. `ruff` and `unit tests` are the
@@ -79,6 +78,9 @@ where the carrier classes look them up: `shipment.api.carriers.<function>`.
   CI (`form tests` job) runs it on pull requests and pushes to `version-16`; run it locally when
   you change `shipment.js`. It mocks Frappe and makes no carrier calls.
 - Tests must never reach a live carrier API; mock the provider client.
+- Pull requests from forks run no CI job: this repo is public and the runners are our own. GitHub shows the skipped
+  checks as passed, and a fork can edit the workflows, so read the whole diff (`.github/` too) before approving a run,
+  then push the commits to a branch here to run CI.
 - Conventional commits: `fix(shipment): ...`, `feat(search): ...`, `ci: ...`.
 
 ## Related repos
