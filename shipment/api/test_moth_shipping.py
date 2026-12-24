@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe import _dict
@@ -87,14 +87,14 @@ class TestBook(unittest.TestCase):
 	def test_books_the_quoted_service_once_without_mailing_anyone(self):
 		"""Hand the server's own quote to the booking, then return the refreshed result."""
 		def confirm(**kwargs):
+			# The row lock keeps two concurrent calls from both seeing an unbooked Shipment.
+			moth_shipping.frappe.get_doc.assert_called_once_with("Shipment", "SHIP-1", for_update=True)
+			self.doc.check_permission.assert_called_once_with("write")
 			self.doc.update(shipment_id="123", service_provider="LetMeShip")
 
 		with patch(f"{CONTROLLER}.create_shipment", side_effect=confirm) as create:
 			self.assertEqual(moth_shipping.book("SHIP-1", "fresh"), {"shipment_id": "123"})
 		create.assert_called_once()
-		# The row lock keeps two concurrent calls from both seeing an unbooked Shipment.
-		self.assertEqual(moth_shipping.frappe.get_doc.call_args_list[0], call("Shipment", "SHIP-1", for_update=True))
-		self.assertEqual(self.doc.check_permission.call_args_list[0], call("write"))
 		moth_shipping._plan.assert_called_once_with(self.doc)
 		moth_shipping.refresh.assert_called_once_with("SHIP-1")
 		sent = create.call_args.kwargs
@@ -229,7 +229,8 @@ class TestLabelFile(unittest.TestCase):
 			([256], not_bytes),
 			([-129], not_bytes),
 			(list(b"<html>"), not_a_pdf),
+			(list(b"%PDF-") + [0] * 10_000_000, not_a_pdf),
 		):
-			with self.subTest(values=values), self.assertRaisesRegex(frappe.ValidationError, reason):
+			with self.subTest(values=str(values)[:40]), self.assertRaisesRegex(frappe.ValidationError, reason):
 				self._label(values)
 			self.save.assert_not_called()
