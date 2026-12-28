@@ -801,7 +801,7 @@ class TestShipment(unittest.TestCase):
 	def test_confirmation_override_is_post_only(self):
 		"""Keep the state-changing support route unavailable to HTTP GET requests."""
 		self.assertEqual(
-			frappe.allowed_http_methods_for_whitelisted_func[cancel_letmeship_shipment_after_confirmation],
+			list(frappe.allowed_http_methods_for_whitelisted_func[cancel_letmeship_shipment_after_confirmation]),
 			["POST"],
 		)
 
@@ -1103,7 +1103,7 @@ class TestShipmentDHL(unittest.TestCase):
 
 	def test_dhl_cancellation_is_post_only(self):
 		"""Keep the state-changing DHL cancellation unavailable to HTTP GET requests."""
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[cancel_dhl_shipment], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[cancel_dhl_shipment]), ["POST"])
 
 	def _dhl_shipment(self, **values):
 		"""A booked DHL Shipment whose db_set writes through to the fake document."""
@@ -1202,7 +1202,7 @@ class TestShipmentDHL(unittest.TestCase):
 
 	def test_confirming_the_portal_check_releases_the_shipment(self):
 		"""Clear the uncertain-booking record only through an explicit, audited confirmation."""
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[confirm_dhl_portal_checked], ["POST"])
+		self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[confirm_dhl_portal_checked]), ["POST"])
 		record = json.dumps({"uncertain_booking": {"at": "2026-10-24 10:00:00", "reference": "SHIPMENT-1"}})
 		shipment = self._dhl_shipment(shipment_id=None, carrier_booking_data=record)
 		with (
